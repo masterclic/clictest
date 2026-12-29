@@ -40,9 +40,9 @@ inputs:
     required: false
     default: ''
   service-url:
-    description: ClicTest Jenkins service REST base URL.
+    description: Address of your ClicTest's CI service, from the plan's GitHub Setup tab in ClicTest. Required with plan-id.
     required: false
-    default: https://preprod.clictest.com:8443/ClicTestJenkinsService/rest/jenkinsServices
+    default: ''
   job-name:
     description: Job name reported to ClicTest. Defaults to the repository (owner/name).
     required: false

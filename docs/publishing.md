@@ -7,7 +7,8 @@ GitHub does not review actions; the listing is live as soon as the release is pu
 
 1. The code is on the `master` branch of `masterclic/clictest`.
 2. `java ClicTest.java --self-test` prints `self-test OK`.
-3. A test repository has run a real plan with `uses: masterclic/clictest@master`: one that passes and one that fails.
+3. `ClicTestCICIDServices.war` is deployed on the client's ClicTest server. CI plans need it; the older way uses ClicTestJenkinsService.
+4. A test repository has run a real plan with `uses: masterclic/clictest@master`: one that passes and one that fails.
 
 ## First time: publish the listing
 

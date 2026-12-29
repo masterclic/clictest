@@ -15,5 +15,7 @@ jobs:
     steps:
       - uses: masterclic/clictest@v1
         with:
+          # Your own ClicTest's address: copy it from the plan's GitHub Setup tab
+          service-url: https://clictest.example.com:8443/ClicTestCICIDServices/rest
           plan-id: 101
           api-key: ${{ secrets.CLICTEST_API_KEY }}

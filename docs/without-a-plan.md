@@ -164,6 +164,7 @@ Inputs are not encrypted like secrets: anyone with write access to the repositor
 | `username` | yes | | use a secret |
 | `password` | yes | | use a secret |
 | `test-suites` | yes | | JSON array: `testSuiteName`, `testSuiteVersion`, `url`, `platform`, `browsers[]` |
+| `service-url` | no | `https://preprod.clictest.com:8443/ClicTestJenkinsService/rest/jenkinsServices` | your ClicTest's Jenkins service |
 | `client-ip` | no | empty | IP of the machine whose ClicTest client agent runs `LOCALHOST_*` browsers |
 | `max-parallel` | no | `10` | executions running at once |
 | `job-name` | no | the repository | sent as `jobName`; build number is `GITHUB_RUN_NUMBER` |

@@ -26,6 +26,8 @@ import java.util.concurrent.Future;
 // extract a shared core module if the two drift.
 public class ClicTest {
 
+	/** Only for the older way. A plan has no default: its API key must not go to another client's ClicTest. */
+	static final String OLD_SERVICE_URL = "https://preprod.clictest.com:8443/ClicTestJenkinsService/rest/jenkinsServices";
 	static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
 
 	public static void main(String[] args) throws Exception {
@@ -34,16 +36,16 @@ public class ClicTest {
 			return;
 		}
 
-		String serviceUrl = required("CLICTEST_SERVICE_URL");
 		String planId = env("CLICTEST_PLAN_ID", "");
 		if (!planId.isEmpty()) {
-			System.exit(runPlan(serviceUrl.replaceAll("/+$", ""), planId, env("CLICTEST_API_KEY", ""),
+			System.exit(runPlan(planService(env("CLICTEST_SERVICE_URL", "")), planId, env("CLICTEST_API_KEY", ""),
 					env("CLICTEST_ON_FAILURE", "").toLowerCase(), Long.parseLong(env("CLICTEST_POLL_INTERVAL_SECONDS", "10")) * 1000L,
 					Long.parseLong(env("CLICTEST_TIMEOUT_MINUTES", "330")) * 60_000L, 5 * 60_000L));
 		}
 		if (env("CLICTEST_TEST_SUITES", "").isEmpty()) {
 			System.exit(planFailed("Set plan-id and api-key to run a ClicTest CI plan."));
 		}
+		String serviceUrl = env("CLICTEST_SERVICE_URL", OLD_SERVICE_URL);
 		String envName = required("CLICTEST_ENV_NAME");
 		String projectName = required("CLICTEST_PROJECT_NAME");
 		String userName = required("CLICTEST_USERNAME");
@@ -194,9 +196,19 @@ public class ClicTest {
 	}
 
 	/** Returns the exit code. onFailure: "" keeps the plan's own setting, "fail" and "warn" override it. */
+	/** Takes the full address, or only https://server:port. Empty when it is not a web address. */
+	static String planService(String url) {
+		url = url.replaceAll("/+$", "");
+		if (!url.matches("(?i)https?://[^/\\s]+(/\\S*)?")) return "";
+		return url.matches("(?i)https?://[^/]+") ? url + "/ClicTestCICIDServices/rest" : url;
+	}
+
 	static int runPlan(String serviceUrl, String planId, String apiKey, String onFailure, long pollMillis,
 			long timeoutMillis, long outageMillis) throws Exception {
 		if (!planId.matches("\\d+")) return planFailed("plan-id must be the number shown in ClicTest, for example 101.");
+		if (serviceUrl.isEmpty()) {
+			return planFailed("service-url is missing or is not a web address. Copy it from the plan's GitHub Setup tab in ClicTest.");
+		}
 		if (apiKey.isEmpty()) return planFailed("api-key is missing. Add it as a repository secret and pass it with api-key.");
 		if (!onFailure.matches("|fail|warn")) return planFailed("on-failure must be fail or warn.");
 		System.out.println("::add-mask::" + apiKey);

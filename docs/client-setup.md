@@ -25,8 +25,8 @@ In GitHub (repository admin):
 - [ ] Admin access to the repository, to add a secret.
 - [ ] Actions allowed under **Settings > Actions > General**. If your organization limits actions, add `masterclic/clictest@*` to the allowed list and allow actions created by GitHub.
       "Allow actions by Marketplace verified creators" alone is not enough.
-- [ ] A runner that can reach `https://preprod.clictest.com:8443`. GitHub's own runners (`ubuntu-latest`) can.
-      Your own runner behind a firewall needs outgoing access to port **8443**.
+- [ ] A runner that can reach your ClicTest's `service-url` (see step 4). GitHub's own runners (`ubuntu-latest`) can when that address is open to the internet.
+      If your ClicTest is only on your internal network, use your own runner there. A firewall must allow the runner to reach the port in the address, usually **8443**.
 
 You do not need to install anything, check out code, or put a ClicTest user name or password in GitHub.
 
@@ -56,7 +56,8 @@ If the admin is another person, they can create the key with their own ClicTest 
 ### Step 4: Add the action from GitHub Marketplace (admin)
 
 1. In the repository, choose **Add file > Create new file** and name it `.github/workflows/clictest.yml`.
-2. Paste the content below. In ClicTest, the plan's **GitHub Setup** tab has the same file with your Plan ID already filled in, to copy or download.
+2. Paste the content below. In ClicTest, the plan's **GitHub Setup** tab has this file ready to copy or download,
+   with your Plan ID and your ClicTest's own `service-url` already filled in.
 
 If you already have a workflow, add only the ClicTest step to it. You can find the action from GitHub too: search for **ClicTest Execution** in
 Marketplace, or in the panel beside the workflow editor.
@@ -81,11 +82,13 @@ jobs:
       - id: clictest
         uses: masterclic/clictest@v1
         with:
+          service-url: https://clictest.example.com:8443/ClicTestCICIDServices/rest
           api-key: ${{ secrets.CLICTEST_API_KEY }}
           plan-id: 101
 ```
 
-Change two things if needed: `plan-id` to your Plan ID, and `main` to your main branch (`master` in some repositories).
+The `service-url` and Plan ID above are examples; use the ones from your **GitHub Setup** tab. Every ClicTest installation has its own address.
+Change `main` if your main branch has another name (`master` in some repositories).
 Commit the file to the main branch. The **Run workflow** button only appears once the file is there.
 
 ### Step 5: Check it (admin)
@@ -122,6 +125,14 @@ Add under `on:`. The time is UTC, and GitHub uses the file on the main branch.
     - cron: '0 1 * * *'
 ```
 
+### Keep the address in one place
+
+With many repositories, you can store the address as a variable instead of writing it in each file. It is not a secret.
+
+1. In GitHub, open **Settings > Secrets and variables > Actions > Variables** (of the repository or the organization).
+2. Add the variable `CLICTEST_SERVICE_URL` with the `service-url` from ClicTest.
+3. In the file, write `service-url: ${{ vars.CLICTEST_SERVICE_URL }}`.
+
 ### Run after your deployment
 
 Put the ClicTest job in the workflow that deploys, so that the tests see the new version:
@@ -139,6 +150,7 @@ jobs:
     steps:
       - uses: masterclic/clictest@v1
         with:
+          service-url: https://clictest.example.com:8443/ClicTestCICIDServices/rest
           api-key: ${{ secrets.CLICTEST_API_KEY }}
           plan-id: 101
 ```
@@ -158,6 +170,7 @@ jobs:
     steps:
       - uses: masterclic/clictest@v1
         with:
+          service-url: https://clictest.example.com:8443/ClicTestCICIDServices/rest
           api-key: ${{ secrets.CLICTEST_API_KEY }}
           plan-id: ${{ matrix.plan }}
 ```
@@ -189,6 +202,7 @@ Do not use your own runner for a public repository: a stranger's pull request co
 | Option | Default | Meaning |
 |---|---|---|
 | `plan-id` | | Required. The Plan ID from ClicTest |
+| `service-url` | | Required. Your ClicTest's address, from the **GitHub Setup** tab |
 | `api-key` | | Required. Always from a secret |
 | `on-failure` | the plan's setting | `fail` or `warn` |
 | `timeout-minutes` | `330` | How long to wait for the whole plan; then it is stopped. GitHub's own runners stop a job after 6 hours |
@@ -198,11 +212,12 @@ Do not use your own runner for a public repository: a stranger's pull request co
 
 | Message or symptom | What to do |
 |---|---|
+| `service-url is missing or is not a web address` | Copy `service-url` from the plan's **GitHub Setup** tab. If the file uses `vars.CLICTEST_SERVICE_URL`, check that this variable exists for the repository |
 | `api-key is missing` | The secret `CLICTEST_API_KEY` is not in this repository, or its name differs. Pull requests from forks and from Dependabot do not get this secret, by GitHub's design |
 | `The ClicTest API key is missing, wrong, expired or revoked` | Create a new key and replace the secret's value |
 | `CI plan 101 was not found in this API key's project` | Wrong Plan ID, the plan was deleted, or the key was created for another project |
 | `CI plan 101 is not published yet` | Open the plan in ClicTest and click **Publish** |
-| `ClicTest could not be used at ...` | The runner cannot reach `https://preprod.clictest.com:8443`. Allow outgoing port 8443, or ask ClicTest support whether the service is up |
+| `ClicTest could not be used at ...` | The runner cannot reach your `service-url`, or the address is wrong. Compare it with the **GitHub Setup** tab, allow the port in your firewall, or ask ClicTest support whether the service is up |
 | `The ClicTest client agent on ... is not connected` | Switch that computer on and start the ClicTest client agent |
 | `... is not installed on ...` or `... is not set up on ...` | The browser was updated or removed. In the plan, open the test suite's configuration, pick the browser again, and tick "Always use the version that is installed" |
 | `has parameterized test cases, which CI plans can not run yet` | Remove that test suite from the plan |
