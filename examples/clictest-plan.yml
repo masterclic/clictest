@@ -1,0 +1,19 @@
+# Runs a ClicTest CI plan. Copy to .github/workflows/clictest.yml.
+# Repository secret needed: CLICTEST_API_KEY, a key made in ClicTest for the plan's project.
+name: ClicTest
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  clictest:
+    # Self-hosted runner instead: runs-on: [self-hosted, Windows]
+    # and add  java-version: ''  under with: to use the runner's own JDK instead of downloading one.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: masterclic/clictest@v1
+        with:
+          plan-id: 101
+          api-key: ${{ secrets.CLICTEST_API_KEY }}

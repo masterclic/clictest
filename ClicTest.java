@@ -18,6 +18,7 @@ import java.util.concurrent.Future;
 
 /**
  * ClicTest runner for GitHub / Gitea Actions.
+ * With a plan id it starts that ClicTest CI plan and waits for it (runPlan). Without one, the older way:
  * Same REST flow as ClictestCIPublisher: /getuser, then /execute + /executionStatus per suite x browser.
  * Run with the JDK source launcher (java ClicTest.java), so no build step or dependencies.
  */
@@ -34,6 +35,15 @@ public class ClicTest {
 		}
 
 		String serviceUrl = required("CLICTEST_SERVICE_URL");
+		String planId = env("CLICTEST_PLAN_ID", "");
+		if (!planId.isEmpty()) {
+			System.exit(runPlan(serviceUrl.replaceAll("/+$", ""), planId, env("CLICTEST_API_KEY", ""),
+					env("CLICTEST_ON_FAILURE", "").toLowerCase(), Long.parseLong(env("CLICTEST_POLL_INTERVAL_SECONDS", "10")) * 1000L,
+					Long.parseLong(env("CLICTEST_TIMEOUT_MINUTES", "330")) * 60_000L, 5 * 60_000L));
+		}
+		if (env("CLICTEST_TEST_SUITES", "").isEmpty()) {
+			System.exit(planFailed("Set plan-id and api-key to run a ClicTest CI plan."));
+		}
 		String envName = required("CLICTEST_ENV_NAME");
 		String projectName = required("CLICTEST_PROJECT_NAME");
 		String userName = required("CLICTEST_USERNAME");
@@ -172,6 +182,213 @@ public class ClicTest {
 			this.pdf = pdf == null ? "" : pdf;
 			this.error = error;
 		}
+	}
+
+	// ---- CI plan runs: ClicTest holds the suites, browsers and options; this starts the plan once and waits ----
+
+	/** Errors ClicTest answers for good, such as a revoked key; asking again would not help. */
+	static final class PlanError extends Exception {
+		PlanError(String message) {
+			super(message);
+		}
+	}
+
+	/** Returns the exit code. onFailure: "" keeps the plan's own setting, "fail" and "warn" override it. */
+	static int runPlan(String serviceUrl, String planId, String apiKey, String onFailure, long pollMillis,
+			long timeoutMillis, long outageMillis) throws Exception {
+		if (!planId.matches("\\d+")) return planFailed("plan-id must be the number shown in ClicTest, for example 101.");
+		if (apiKey.isEmpty()) return planFailed("api-key is missing. Add it as a repository secret and pass it with api-key.");
+		if (!onFailure.matches("|fail|warn")) return planFailed("on-failure must be fail or warn.");
+		System.out.println("::add-mask::" + apiKey);
+
+		Map<String, Object> run;
+		String runUrl;
+		Thread stop;
+		try {
+			run = planCall(serviceUrl + "/ci/plans/" + planId + "/runs", apiKey, planRequest(), outageMillis, pollMillis);
+			runUrl = serviceUrl + "/ci/runs/" + str(run.get("runId"));
+			// the job was cancelled: do not leave the browsers running
+			stop = new Thread(() -> cancelPlan(runUrl, apiKey));
+			Runtime.getRuntime().addShutdownHook(stop);
+			System.out.println("[ClicTest] " + str(run.get("planName")) + " (plan " + planId + ", revision "
+					+ str(run.get("revision")) + ") run " + str(run.get("runId")));
+
+			Map<String, String> shown = new LinkedHashMap<>();
+			long end = System.currentTimeMillis() + timeoutMillis;
+			while (true) {
+				List<Object> items = asList(run.get("items"));
+				for (int i = 0; i < items.size(); i++) {
+					Map<String, Object> item = asMap(items.get(i));
+					String status = str(item.get("status"));
+					if (!status.equals(shown.put(String.valueOf(i), status))) {
+						System.out.println("[ClicTest] " + planLabel(item) + " " + status
+								+ (str(item.get("message")).isEmpty() ? "" : ": " + str(item.get("message"))));
+					}
+				}
+				String status = str(run.get("status"));
+				if (!status.equals("QUEUED") && !status.equals("RUNNING")) break;
+				if (System.currentTimeMillis() > end) {
+					cancelPlan(runUrl, apiKey);
+					Runtime.getRuntime().removeShutdownHook(stop);
+					planReport(run, true);
+					return planFailed("The plan did not finish within timeout-minutes, so it was stopped.");
+				}
+				Thread.sleep(pollMillis);
+				run = planCall(runUrl, apiKey, null, outageMillis, pollMillis);
+			}
+			Runtime.getRuntime().removeShutdownHook(stop);
+		} catch (PlanError e) {
+			return planFailed(e.getMessage());
+		}
+
+		boolean failed = !"PASSED".equals(run.get("status"));
+		planReport(run, failed);
+		if (!failed) return 0;
+		String message = "ClicTest plan " + planId + " " + str(run.get("status"))
+				+ (str(run.get("message")).isEmpty() ? "" : ": " + str(run.get("message")));
+		boolean warn = onFailure.isEmpty() ? Boolean.FALSE.equals(run.get("failBuild")) : onFailure.equals("warn");
+		System.out.println((warn ? "::warning::" : "::error::") + escape(message));
+		return warn ? 0 : 1;
+	}
+
+	static int planFailed(String message) throws Exception {
+		System.out.println("::error::" + escape(message));
+		append("GITHUB_OUTPUT", "result=failure\n");
+		return 1;
+	}
+
+	/** POST when body is set. Keeps trying through short outages, such as a ClicTest restart, for outageMillis. */
+	static Map<String, Object> planCall(String url, String apiKey, String body, long outageMillis, long pauseMillis)
+			throws Exception {
+		long end = System.currentTimeMillis() + outageMillis;
+		while (true) {
+			String problem;
+			try {
+				HttpResponse<String> response = planSend(url, apiKey, body, Duration.ofMinutes(1));
+				Map<String, Object> json = null;
+				try {
+					json = asMap(parseJson(response.body()));
+				} catch (RuntimeException e) {
+					// not an answer from the ClicTest service: a proxy or Tomcat error page
+				}
+				if (response.statusCode() == 200 && json != null) return json;
+				problem = "HTTP " + response.statusCode()
+						+ (json == null ? " without a ClicTest answer" : ": " + str(json.get("error")));
+				if (json != null && response.statusCode() < 500) throw new PlanError(str(json.get("error")));
+			} catch (java.io.IOException e) {
+				problem = e.toString();
+			}
+			if (System.currentTimeMillis() > end) {
+				throw new PlanError("ClicTest could not be used at " + url + " (" + problem
+						+ "). Check service-url, and that the ClicTest service supports CI plans.");
+			}
+			System.out.println("[ClicTest] " + problem + "; trying again");
+			Thread.sleep(pauseMillis);
+		}
+	}
+
+	static HttpResponse<String> planSend(String url, String apiKey, String body, Duration timeout) throws Exception {
+		HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).timeout(timeout)
+				.header("Accept", "application/json").header("Authorization", "Bearer " + apiKey);
+		if (body != null) {
+			request.header("Content-Type", "application/json")
+					.POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+		}
+		return HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+	}
+
+	static void cancelPlan(String runUrl, String apiKey) {
+		try {
+			planSend(runUrl + "/cancel", apiKey, "", Duration.ofSeconds(20));
+			System.out.println("[ClicTest] Plan run stopped.");
+		} catch (Exception e) {
+			System.out.println("[ClicTest] The plan run could not be stopped: " + e);
+		}
+	}
+
+	/** requestId is new for each step but the same for each try, so a repeated start does not run the plan twice. */
+	static String planRequest() {
+		String event = "";
+		try {
+			event = Files.readString(Path.of(env("GITHUB_EVENT_PATH", "")));
+		} catch (Exception e) {
+			// no event file: the variables below are enough
+		}
+		String[] pull = pullRequest(event);
+		// Gitea's run page goes by run number, GitHub's by run id
+		String runId = env(env("GITEA_ACTIONS", "").isEmpty() ? "GITHUB_RUN_ID" : "GITHUB_RUN_NUMBER", "");
+		String repository = env("GITHUB_REPOSITORY", "");
+		String[][] fields = { { "requestId", java.util.UUID.randomUUID().toString() },
+				{ "trigger", env("GITHUB_EVENT_NAME", "") }, { "repository", repository },
+				{ "branch", env("GITHUB_HEAD_REF", env("GITHUB_REF_NAME", "")) },
+				{ "commit", pull[1].isEmpty() ? env("GITHUB_SHA", "") : pull[1] }, { "pullRequest", pull[0] },
+				{ "runNumber", env("GITHUB_RUN_NUMBER", "") },
+				{ "runUrl", runId.isEmpty() ? "" : env("GITHUB_SERVER_URL", "") + "/" + repository + "/actions/runs/" + runId } };
+		StringBuilder json = new StringBuilder("{");
+		for (String[] field : fields) {
+			json.append(json.length() == 1 ? "" : ",").append(quote(field[0])).append(':').append(quote(field[1]));
+		}
+		return json.append('}').toString();
+	}
+
+	/** Number and head commit; GITHUB_SHA is a temporary merge commit on pull requests. */
+	static String[] pullRequest(String eventJson) {
+		try {
+			Map<String, Object> pull = asMap(asMap(parseJson(eventJson)).get("pull_request"));
+			return new String[] { str(pull.get("number")), str(asMap(pull.get("head")).get("sha")) };
+		} catch (RuntimeException e) {
+			return new String[] { "", "" };
+		}
+	}
+
+	static String planLabel(Map<String, Object> item) {
+		return str(item.get("suite")) + " " + str(item.get("version")) + " / " + str(item.get("platform")) + " / "
+				+ str(item.get("browser")) + " " + str(item.get("browserVersion"));
+	}
+
+	static void planReport(Map<String, Object> run, boolean failed) throws Exception {
+		StringBuilder md = new StringBuilder("## ClicTest: ").append(cell(run.get("planName"))).append("\n\nPlan ")
+				.append(str(run.get("planId"))).append(", revision ").append(str(run.get("revision"))).append(", run ")
+				.append(str(run.get("runId"))).append(": **").append(str(run.get("status"))).append("**\n\n")
+				.append("| Test suite / platform / browser | Result | Details | Report |\n|---|---|---|---|\n");
+		String html = "", pdf = "";
+		for (Object o : asList(run.get("items"))) {
+			Map<String, Object> item = asMap(o);
+			String itemHtml = str(item.get("htmlReport")), itemPdf = str(item.get("pdfReport"));
+			boolean passed = "PASSED".equals(item.get("status"));
+			md.append("| ").append(cell(planLabel(item))).append(" | ").append(passed ? "✅ " : "❌ ")
+					.append(str(item.get("status"))).append(" | ").append(cell(item.get("message"))).append(" | ")
+					.append(itemHtml.isEmpty() ? "" : "[HTML](" + itemHtml + ") [PDF](" + itemPdf + ")").append(" |\n");
+			if (!itemHtml.isEmpty()) System.out.println("[ClicTest] Report of " + planLabel(item) + ": " + itemHtml);
+			// the outputs hold one link: the first failed execution, else the first one
+			if (!itemHtml.isEmpty() && (html.isEmpty() || (!passed && !html.startsWith("!")))) {
+				html = (passed ? "" : "!") + itemHtml;
+				pdf = itemPdf;
+			}
+		}
+		append("GITHUB_STEP_SUMMARY", md.toString());
+		append("GITHUB_OUTPUT", "result=" + (failed ? "failure" : "success") + "\nrun-id=" + str(run.get("runId"))
+				+ "\nhtml-report-url=" + (html.startsWith("!") ? html.substring(1) : html) + "\npdf-report-url=" + pdf + "\n");
+	}
+
+	/** Text for one Markdown table cell. */
+	static String cell(Object text) {
+		return str(text).replace("&", "&amp;").replace("<", "&lt;").replace("|", "\\|").replaceAll("\\s+", " ").trim();
+	}
+
+	/** Text for a ::error:: or ::warning:: line. */
+	static String escape(String text) {
+		return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A");
+	}
+
+	static String quote(String text) {
+		StringBuilder sb = new StringBuilder("\"");
+		for (char c : text.toCharArray()) {
+			if (c == '"' || c == '\\') sb.append('\\').append(c);
+			else if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+			else sb.append(c);
+		}
+		return sb.append('"').toString();
 	}
 
 	// ---- HTTP / env helpers ----
@@ -359,6 +576,12 @@ public class ClicTest {
 		check("u?a+b=x%26y&n=".equals(buildUrl("u", q)), "url encoding");
 		check("p\"w".equals(eventInput("{\"ref\":\"m\",\"inputs\":{\"password\":\"p\\\"w\"},\"n\":1.5e3}", "password")), "event input");
 		check("".equals(eventInput("{\"ref\":\"m\",\"commits\":[]}", "password")), "event without inputs");
+		check("a\"\\\n".equals(parseJson(quote("a\"\\\n"))), "quote");
+		check("a%25%0Ab".equals(escape("a%\nb")), "escape");
+		check("a\\| b".equals(cell("a|\nb")), "cell");
+		String[] pull = pullRequest("{\"pull_request\":{\"number\":7,\"head\":{\"sha\":\"abc\"}}}");
+		check("7".equals(pull[0]) && "abc".equals(pull[1]), "pull request");
+		check("".equals(pullRequest("")[0]) && "".equals(pullRequest("{\"ref\":1}")[1]), "no pull request");
 		System.out.println("self-test OK");
 	}
 

@@ -1,28 +1,44 @@
 name: ClicTest Execution
-description: Trigger ClicTest test suites on the ClicTest server, wait for results and publish report links.
+description: Run ClicTest browser tests from GitHub Actions, wait for the results and get HTML and PDF report links.
 author: smartintelectual
 
 inputs:
+  plan-id:
+    description: Number of the ClicTest CI plan to run (e.g. 101). The plan holds the test suites, browsers and options.
+    required: false
+    default: ''
+  api-key:
+    description: ClicTest API key of the plan's project. Pass via secrets.
+    required: false
+    default: ''
+  on-failure:
+    description: fail or warn (report the failure but keep the job green). Blank uses the plan's own setting. With plan-id only.
+    required: false
+    default: ''
   env-name:
-    description: ClicTest environment name (e.g. preprodone).
-    required: true
+    description: "Without plan-id: ClicTest environment name (e.g. preprodone)."
+    required: false
+    default: ''
   project-name:
-    description: ClicTest project name.
-    required: true
+    description: "Without plan-id: ClicTest project name."
+    required: false
+    default: ''
   username:
-    description: ClicTest user name. Pass via secrets.
-    required: true
+    description: "Without plan-id: ClicTest user name. Pass via secrets."
+    required: false
+    default: ''
   password:
     description: >
-      ClicTest password. Pass via secrets. A workflow_dispatch input named "password" (sent by the
+      Without plan-id: ClicTest password. Pass via secrets. A workflow_dispatch input named "password" (sent by the
       configurator's Run now) takes precedence; the action reads and masks it itself.
     required: false
     default: ''
   test-suites:
     description: >
-      JSON array of test suites. Each item: testSuiteName, testSuiteVersion, url, platform, browsers (array).
+      Without plan-id: JSON array of test suites. Each item: testSuiteName, testSuiteVersion, url, platform, browsers (array).
       One execution runs per suite x browser.
-    required: true
+    required: false
+    default: ''
   service-url:
     description: ClicTest Jenkins service REST base URL.
     required: false
@@ -36,7 +52,7 @@ inputs:
     required: false
     default: ''
   max-parallel:
-    description: Maximum executions running at once.
+    description: Maximum executions running at once. Without plan-id only; a plan has its own setting.
     required: false
     default: '10'
   poll-interval-seconds:
@@ -44,23 +60,26 @@ inputs:
     required: false
     default: '10'
   timeout-minutes:
-    description: Per-execution timeout in minutes.
+    description: Minutes to wait. For the whole plan with plan-id (330 when blank), else per execution (60 when blank).
     required: false
-    default: '60'
+    default: ''
   java-version:
     description: JDK version used to run the action. Set to '' to use the Java already on the runner.
     required: false
     default: '17'
 
 outputs:
+  run-id:
+    description: ClicTest plan run number (with plan-id).
+    value: ${{ steps.run.outputs.run-id || steps.run-windows.outputs.run-id }}
   result:
     description: success or failure
     value: ${{ steps.run.outputs.result || steps.run-windows.outputs.result }}
   html-report-url:
-    description: First HTML report URL returned by ClicTest.
+    description: One HTML report URL; with plan-id, of the first failed execution if any.
     value: ${{ steps.run.outputs.html-report-url || steps.run-windows.outputs.html-report-url }}
   pdf-report-url:
-    description: First PDF report URL returned by ClicTest.
+    description: PDF report URL of the same execution.
     value: ${{ steps.run.outputs.pdf-report-url || steps.run-windows.outputs.pdf-report-url }}
 
 runs:
@@ -79,6 +98,9 @@ runs:
       shell: bash
       run: java "$GITHUB_ACTION_PATH/ClicTest.java"
       env:
+        CLICTEST_PLAN_ID: ${{ inputs.plan-id }}
+        CLICTEST_API_KEY: ${{ inputs.api-key }}
+        CLICTEST_ON_FAILURE: ${{ inputs.on-failure }}
         CLICTEST_ENV_NAME: ${{ inputs.env-name }}
         CLICTEST_PROJECT_NAME: ${{ inputs.project-name }}
         CLICTEST_USERNAME: ${{ inputs.username }}
@@ -96,6 +118,9 @@ runs:
       shell: cmd
       run: '@java "%GITHUB_ACTION_PATH%/ClicTest.java"'
       env:
+        CLICTEST_PLAN_ID: ${{ inputs.plan-id }}
+        CLICTEST_API_KEY: ${{ inputs.api-key }}
+        CLICTEST_ON_FAILURE: ${{ inputs.on-failure }}
         CLICTEST_ENV_NAME: ${{ inputs.env-name }}
         CLICTEST_PROJECT_NAME: ${{ inputs.project-name }}
         CLICTEST_USERNAME: ${{ inputs.username }}
