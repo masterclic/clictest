@@ -1,0 +1,19 @@
+# ClicTest CI plan 102: newplan01
+name: ClicTest
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  clictest:
+    runs-on: ubuntu-latest
+    steps:
+      - id: clictest
+        uses: masterclic/clictest@v1
+        with:
+          service-url: https://preprod.clictest.com:8443/ClicTestCICIDServices/rest
+          api-key: ${{ secrets.CLICTEST_API_KEY }}
+          plan-id: 102
